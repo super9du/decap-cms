@@ -118,6 +118,26 @@ def articles_html(root, counter):
 
 
 GOACCESS_FORMAT = '%v %h - - [%d:%t %^] "%r" %s %b "%R" "%u"'
+GOACCESS_VISITOR_CHART_STYLE = '''<style>
+/* 每日独立访客图沿用原生图例的配色。 */
+#chart-visitors {
+    --hits-color: #447fb3;
+    --visitors-color: #ff6854;
+}
+.dark #chart-visitors {
+    --hits-color: #007bc3;
+    --visitors-color: #ff303e;
+}
+.dark.purple #chart-visitors {
+    --visitors-color: #d048b6;
+}
+#chart-visitors rect.legend.y0 { fill: var(--hits-color); }
+#chart-visitors rect.legend.y1 { fill: var(--visitors-color); }
+#chart-visitors .line0 { stroke: var(--hits-color); }
+#chart-visitors .line1 { stroke: var(--visitors-color); }
+#chart-visitors .chart-tooltip .blue { background-color: var(--hits-color); }
+#chart-visitors .chart-tooltip .red { background-color: var(--visitors-color); }
+</style>'''
 
 
 def run_goaccess(log, output, locale, theme=None):
@@ -133,6 +153,9 @@ def run_goaccess(log, output, locale, theme=None):
         # Nginx 日志使用 Jan、Nov 等英文月份。
         'LC_TIME': 'C',
     })
+    # GoAccess 可能在 HTML 中输出无效 UTF-8，仅替换无法解码的字节。
+    html = output.read_text(encoding='utf-8', errors='replace')
+    output.write_text(html.replace('</head>', GOACCESS_VISITOR_CHART_STYLE + '</head>', 1), encoding='utf-8')
 
 
 def render(args, now):
