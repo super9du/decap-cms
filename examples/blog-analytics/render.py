@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 import gzip
+from hashlib import sha256
 import json
 import os
 from html import escape, unescape
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 TEMPLATE = Path(__file__).with_name('dashboard.html')
 LOG_PATTERN = re.compile(
     r'(?:(?P<host>[A-Za-z0-9_.-]+) )?(?P<ip>\S+) - - \[(?P<stamp>[^\]]+)\] '
-    r'"(?P<method>\S+) (?P<path>/\S*) HTTP/[^"]+" (?P<status>\d{3}) \d+ "-" "(?P<agent>[^"]*)"'
+    r'"(?P<method>\S+) (?P<path>/\S*) HTTP/[^"]+" (?P<status>\d{3}) \d+ "(?P<referrer>[^"]*)" "(?P<agent>[^"]*)"'
 )
 BOT = re.compile(r'bot\b|crawl|spider|slurp|headless|curl/|wget/|python-requests|^-$', re.I)
 PAGE = re.compile(r'^/(?:[^/.]+/)*(?:[^/.]+\.html?)?$')
@@ -37,6 +38,19 @@ def log_lines(log):
         except FileNotFoundError:
             # 文件可能恰好被日志轮转移走，下次刷新会从新文件读取。
             continue
+
+
+def report_line(match, host, recovered, retained):
+    # 兼容旧占位符。即使日志配置失误，也不把来源中的凭据、查询或片段传给报表。
+    line = match.string
+    referrer = match['referrer']
+    if referrer == '-' and recovered:
+        digest = sha256(line.encode()).hexdigest()
+        if digest in recovered:
+            referrer = retained[digest] = recovered[digest]
+    safe = re.match(r'^(https?://[a-z0-9.-]+(?:/[a-z0-9._~%/-]*)?)(?:[?#]|$)', referrer, re.I | re.ASCII)
+    value = safe[1] if safe else '-'
+    return host + ' ' + line[match.start('ip'):match.start('referrer')] + value + line[match.end('referrer'):] + '\n'
 
 
 def published_articles(root, prefix):
@@ -145,7 +159,7 @@ def run_goaccess(log, output, locale, theme=None):
     subprocess.run([
         'goaccess', str(log), '--log-format=' + GOACCESS_FORMAT,
         '--date-format=%d/%b/%Y', '--time-format=%T', '--anonymize-ip',
-        '--ignore-crawlers', '--http-protocol=no', '--enable-panel=VIRTUAL_HOSTS', '--ignore-panel=HOSTS',
+        '--ignore-crawlers', '--http-protocol=no', '--enable-panel=VIRTUAL_HOSTS', '--enable-panel=REFERRERS', '--ignore-panel=HOSTS',
         '--no-progress', *preferences, '-o', str(output),
     ], check=True, timeout=12, env={
         'PATH': '/usr/bin:/bin',
@@ -162,6 +176,10 @@ def render(args, now):
     since = datetime.fromisoformat(args.since).astimezone(now.tzinfo)
     days = [now.date() - timedelta(days=offset) for offset in range(6, -1, -1)]
     first_available = now.date()
+    # 可选的旧日志补录索引只保存行摘要和脱敏来源。
+    index = args.output / 'recovered-referrers.json'
+    recovered = json.loads(index.read_text(encoding='utf-8')) if index.is_file() else {}
+    retained = {}
     snapshot_start = max(since.date(), now.date() - timedelta(days=29))
     yesterday = days[-2]
     yesterday_cutoff = now - timedelta(days=1)
@@ -199,8 +217,7 @@ def render(args, now):
 
                 if moment.date() < (snapshot_start if args.range_snapshot else days[0]):
                     continue
-                # 详细报表不包含来源、查询参数或完整 IP。
-                normalized = host + ' ' + line[match.start('ip'):] + '\n'
+                normalized = report_line(match, host, recovered, retained)
                 if args.range_snapshot:
                     first_available = min(first_available, moment.date())
                     local_stamp = moment.strftime('%d/%b/%Y:%H:%M:%S %z')
@@ -274,6 +291,9 @@ def render(args, now):
             output = stage / filename
             output.chmod(0o644)
             output.replace(args.output / filename)
+    # 原记录轮转过期时同步清理补录索引。
+    if len(retained) != len(recovered):
+        write_json(index, retained, 0o600)
     if args.public_article_views:
         publish_article_views(args.public_article_views, args.output / 'article-views-days.json', public_views, public_articles)
 

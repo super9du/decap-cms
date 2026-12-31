@@ -19,9 +19,14 @@ map $request_uri $analytics_path {
     "~^([^?]+)" $1;
     default /;
 }
+# 只保留来源站点，省略外部路径、查询参数和片段。
+map $http_referer $analytics_referrer {
+    default "-";
+    "~*^(https?://[a-z0-9.-]+)(?::[0-9]+)?(?:[/?#]|$)" "$1/";
+}
 log_format blog_analytics '$host $remote_addr - - [$time_local] '
                           '"$request_method $analytics_path $server_protocol" '
-                          '$status $body_bytes_sent "-" "$http_user_agent"';
+                          '$status $body_bytes_sent "$analytics_referrer" "$http_user_agent"';
 # 站点的 server 块内
 # access_log /var/log/nginx/blog.analytics.log blog_analytics;
 ```
@@ -34,7 +39,7 @@ python3 render.py --log /var/log/nginx/blog.analytics.log \
   --since '2026-01-01T00:00:00+08:00'
 ```
 
-将 `--since` 换成实际日志开始时间，设置日志轮转和报表更新任务。统计页按成功页面请求估算按日独立访客，按文章前缀统计热门内容。请求明细由 GoAccess 输出，报告中关闭主机列表、对 IP 匿名化，并且源日志格式省略查询参数及来源。域名、认证配置、真实日志和生成的报表均在部署环境提供，示例代码无需这些数据。
+将 `--since` 换成实际日志开始时间，设置日志轮转和报表更新任务。统计页按成功页面请求估算按日独立访客，按文章前缀统计热门内容。请求明细由 GoAccess 输出，报告中关闭主机列表、对 IP 匿名化，来源网址与来源站点仅展示请求携带的有效来源。旧日志的 `-` 仍可正常解析。可选的 `<报表输出目录>/recovered-referrers.json` 以原始行（不含换行）的 SHA-256 十六进制摘要为键，值为脱敏来源，仅用于补录旧记录，随对应日志到期移除。域名、认证配置、真实日志和生成的报表均在部署环境提供，示例代码无需这些数据。
 
 支持图文文章目录的 Hugo 站点可在文章集合下配置 `entry_depth: 2`，同时扫描直接放在集合目录的 Markdown 和子目录下的 Markdown。该配置只影响读取深度。
 
